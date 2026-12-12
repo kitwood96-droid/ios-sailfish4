@@ -1,0 +1,45 @@
+sailfish: presented display size from the device tree
+
+canvas-width/canvas-height of disp0 set the size of the scaled Pixel 1
+display (default 750x1334, as before). 828x1472 gives the UI without a
+Home button a status bar that UIKit knows.
+
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -88,8 +88,16 @@
+ #define SWEET_FB_LOGICAL_W              1125
+ #define SWEET_FB_LOGICAL_H              2436
+ #define SWEET_FB_FORMAT_BGRA            0x42475241
+-#define SWEET_FB_P1_W                   750     /* Pixel 1: iPhone 8 points @2x */
+-#define SWEET_FB_P1_H                   1334
++/*
++ * Pixel 1: the presented size, from canvas-width/canvas-height of the ADT
++ * display node. 750x1334 = iPhone 8 (Home button). Without a Home button
++ * SpringBoard always assumes a notch and UIKit has no such status bar for a
++ * 750 pixel wide screen (rdar://45025538 bar): 828x1472 gets the iPhone XR's.
++ */
++static uint32_t sweet_fb_p1_w = 750;
++static uint32_t sweet_fb_p1_h = 1334;
++#define SWEET_FB_P1_W                   sweet_fb_p1_w
++#define SWEET_FB_P1_H                   sweet_fb_p1_h
+ #define SWEET_FB_P1_DOT_PITCH           326
+ 
+ extern "C" void sweet_fbcon_kick(bool force);           /* pexpert/arm/pe_serial.c */
+@@ -359,6 +367,17 @@
+ 	fWidth = (uint32_t)video.v_width;
+ 	fHeight = (uint32_t)video.v_height;
+ 	fRowBytes = (uint32_t)video.v_rowBytes;
++	OSData *cw = OSDynamicCast(OSData, provider->getProperty("canvas-width"));
++	OSData *ch = OSDynamicCast(OSData, provider->getProperty("canvas-height"));
++	if (cw != NULL && ch != NULL && cw->getLength() == 4 && ch->getLength() == 4) {
++		uint32_t w, h;
++		memcpy(&w, cw->getBytesNoCopy(), 4);
++		memcpy(&h, ch->getBytesNoCopy(), 4);
++		if (w >= 640 && w <= 1080 && h >= 960 && h <= 1920) {
++			sweet_fb_p1_w = w;
++			sweet_fb_p1_h = h;
++		}
++	}
+ 	if (video.v_depth == 24 && fPhys != 0 && fWidth != 0 && fHeight != 0 &&
+ 	    fRowBytes >= fWidth * 3 && !startScaled()) {
+ 		IOLog("SWEET FB: 24 bpp setup failed\n");
