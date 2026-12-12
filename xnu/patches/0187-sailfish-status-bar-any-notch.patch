@@ -1,0 +1,108 @@
+sailfish: status bar without a Home button on a 16:9 screen
+
+Boot-arg sweetnotch=1: while the shared cache is read, turn the two notch
+size checks of the UIKit split status bar choice into nops (in memory only),
+and let the code signature check accept that page.
+
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -405,6 +405,56 @@
+ 	return 0;
+ }
+ 
++/*
++ * Boot-arg sweetnotch=1 (Pixel 1 without a Home button): UIKit takes a split
++ * status bar only when the screen width and the notch size are those of one
++ * iPhone, else it shows the rdar://45025538 bar. SpringBoard has no notch for
++ * a 16:9 screen and reports a size nothing matches, so the two notch size
++ * checks (b.hi) become nops while that block of the iOS 16.7.16 shared cache
++ * is read. The seven words occur once in the root image; nothing on the disk
++ * changes. cs_validate_hash() accepts this one page.
++ */
++#define NOTCH_WORD      (0x934 / 4)     /* in its 4 KiB block */
++static const uint32_t sweet_notch_old[7] = {
++	0x7eebd400, 0x1e692000, 0x540001c8,     /* fabd; fcmp; b.hi (width) */
++	0x1e6a0900, 0x7ee0d420, 0x1e692000, 0x54000148, /* fmul; fabd; fcmp; b.hi (height) */
++};
++static const uint32_t sweet_notch_new[7] = {
++	0x7eebd400, 0x1e692000, 0xd503201f,
++	0x1e6a0900, 0x7ee0d420, 0x1e692000, 0xd503201f,
++};
++static uint32_t sweet_notch_on;
++
++static void
++sweet_notch_read(void *buf, uint32_t blocks)
++{
++	for (uint32_t i = 0; i < blocks; i++) {
++		uint32_t *p = (uint32_t *)((uintptr_t)buf + (uintptr_t)i * UFS_BLOCK) + NOTCH_WORD;
++		if (p[0] == sweet_notch_old[0] &&
++		    memcmp(p, sweet_notch_old, sizeof(sweet_notch_old)) == 0) {
++			memcpy(p, sweet_notch_new, sizeof(sweet_notch_new));
++			printf("SWEET UFS: status bar notch check patched\n");
++		}
++	}
++}
++
++/* Is this signed range the one changed above? (bsd/kern/ubc_subr.c) */
++bool sweet_notch_page(const void *data, size_t size);
++bool
++sweet_notch_page(const void *data, size_t size)
++{
++	if (!sweet_notch_on) {
++		return false;
++	}
++	for (size_t o = 0; o + UFS_BLOCK <= size; o += UFS_BLOCK) {
++		if (memcmp((const uint32_t *)((uintptr_t)data + o) + NOTCH_WORD,
++		    sweet_notch_new, sizeof(sweet_notch_new)) == 0) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static void
+ sweet_ufs_strategy(buf_t bp)
+ {
+@@ -444,6 +494,9 @@
+ 		if (rd) {
+ 			error = ufs_read_blocks(su.first_block + lba, blocks);
+ 			if (!error) {
++				if (sweet_notch_on) {
++					sweet_notch_read(bounce, blocks);
++				}
+ 				memcpy(vaddr + done, (const char *)bounce + skip, want);
+ 			}
+ 		} else {
+@@ -607,6 +660,7 @@
+ 	uint32_t cache = 0, wait = 0;
+ 	PE_parse_boot_argn("ufscache", &cache, sizeof(cache));
+ 	PE_parse_boot_argn("ufswait", &wait, sizeof(wait));
++	PE_parse_boot_argn("sweetnotch", &sweet_notch_on, sizeof(sweet_notch_on));
+ 	su.cache = (cache == 1);
+ 	su.wait = (wait == 1);
+ 
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -5668,6 +5668,10 @@
+ 
+ unsigned long cs_validate_page_no_hash = 0;
+ unsigned long cs_validate_page_bad_hash = 0;
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++extern bool sweet_notch_page(const void *data, size_t size);    /* bsd/dev/sweet_ufs.c */
++#endif
++
+ static boolean_t
+ cs_validate_hash(
+ 	struct cs_blob          *blobs,
+@@ -5814,6 +5818,11 @@
+ 				    esha1[0], esha1[1], esha1[2],
+ 				    esha1[3], esha1[4]);
+ 			}
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++			if (sweet_notch_page(data, size)) {
++				return TRUE;
++			}
++#endif
+ 			cs_validate_page_bad_hash++;
+ 			*tainted |= CS_VALIDATE_TAINTED;
+ 		} else {
